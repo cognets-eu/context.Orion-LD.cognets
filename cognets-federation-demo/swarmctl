@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run swarmctl inside the demo network (no Python needed on the host).
+#   ./swarmctl status | watch | found | elect | resign | leave | deploy | service | federation | query | probe | verify | findings
+#   ./swarmctl scenario list | run NAME    (scenarios run in the ui container, which has the Docker socket)
+# Works with the Bash 3.2 that ships with macOS (no empty arrays under `set -u`).
+set -euo pipefail
+cd "$(dirname "$0")"
+export COMPOSE_IGNORE_ORPHANS=true   # devices added from the web console (dev6 and up) are not services of the compose file
+if [ "${1:-}" = "scenario" ]; then
+  shift
+  if [ -t 0 ] && [ -t 1 ]; then
+    exec docker compose exec ui python -m cognets_sim.scenarios "$@"
+  else
+    exec docker compose exec -T ui python -m cognets_sim.scenarios "$@"
+  fi
+fi
+if [ -t 0 ] && [ -t 1 ]; then
+  exec docker compose --progress quiet run --rm --no-deps swarmctl "$@"      # interactive terminal: keep the TTY
+else
+  exec docker compose --progress quiet run --rm --no-deps -T swarmctl "$@"   # scripts, pipes, CI: no TTY
+fi

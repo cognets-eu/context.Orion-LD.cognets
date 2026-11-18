@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CogNets federation console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='5' width='11' height='8' rx='2' fill='%2316232b'/%3E%3Crect x='18' y='5' width='11' height='8' rx='2' fill='%2316232b'/%3E%3Crect x='10.5' y='20' width='11' height='8' rx='2' fill='%2316232b'/%3E%3Cpath d='M8.5 13 L16 20 M23.5 13 L16 20' stroke='%23c2620a' stroke-width='2.4'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <h1>CogNets broker federation</h1>
+    <p>Demo console, Orion-LD <span id="image">…</span></p>
+  </div>
+  <dl class="stats" id="stats"></dl>
+  <div class="actions">
+    <button type="button" class="primary" id="btn-found">Found swarm</button>
+    <button type="button" class="primary" id="btn-deploy">Deploy service</button>
+    <button type="button" class="primary" id="btn-scenario" title="Play a failure or a change end to end and check that the federation holds">Run scenario</button>
+  </div>
+</header>
+
+<main class="work">
+  <section class="map-area" aria-label="Federation map">
+    <div class="legend" role="group" aria-label="Layers">
+      <button type="button" class="layer" data-layer="swarm" aria-pressed="true">
+        <svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" class="sw-swarm"/></svg>
+        Copies of swarm records
+      </button>
+      <button type="button" class="layer" data-layer="device" aria-pressed="true">
+        <svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" class="sw-device"/></svg>
+        Copies of device records
+      </button>
+      <button type="button" class="layer" data-layer="reads" aria-pressed="true">
+        <svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" class="sw-read"/></svg>
+        Read paths (registrations)
+      </button>
+      <span class="legend-note" id="legend-note" hidden></span>
+    </div>
+    <svg id="map" viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid meet" role="img"
+         aria-label="Brokers of the swarm and the copies and registrations between them">
+      <defs>
+        <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="7" class="hatch-line"/>
+        </pattern>
+        <marker id="m-swarm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="mk-swarm"/></marker>
+        <marker id="m-device" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="mk-device"/></marker>
+        <marker id="m-neutral" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="mk-neutral"/></marker>
+        <marker id="m-fault" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="mk-fault"/></marker>
+        <marker id="m-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="mk-muted"/></marker>
+      </defs>
+      <g id="lanes"></g>
+      <g id="bands"></g>
+      <g id="edges"></g>
+      <g id="particles"></g>
+      <g id="nodes"></g>
+    </svg>
+    <div class="tip" id="tip" role="tooltip" hidden></div>
+    <p class="notice" id="notice" hidden></p>
+  </section>
+
+  <aside class="inspector" id="inspector" aria-live="polite"></aside>
+</main>
+
+<section class="dock">
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-events" aria-selected="true" aria-controls="events" title="Local time. The agents' own events, merged with what Docker and this console see.">Events</button>
+    <button type="button" role="tab" id="tab-objects" aria-selected="false" aria-controls="objects" title="Every subscription and registration of the federation, as the brokers report them">Subscriptions &amp; registrations</button>
+    <button type="button" role="tab" id="tab-console" aria-selected="false" aria-controls="console">Console <span id="job-state"></span></button>
+    <span class="tab-actions">
+      <button type="button" id="btn-stop" class="danger" hidden title="Stop the running command; a scenario brings back the devices it cut off or switched off">Stop</button>
+      <button type="button" id="btn-verify" title="swarmctl verify: automated checks of the broker layer">Run checks</button>
+      <button type="button" id="btn-probe" title="swarmctl probe: copy latency and federated read latency">Measure latency</button>
+      <button type="button" id="btn-findings" title="swarmctl findings: reproduce the Orion-LD findings (about 2 minutes)">Reproduce findings</button>
+      <button type="button" id="btn-dock" class="quiet" aria-pressed="false" title="Make this panel taller or shorter">Expand</button>
+    </span>
+  </div>
+  <ol class="events" id="events" role="tabpanel" aria-labelledby="tab-events"></ol>
+  <div class="objects" id="objects" role="tabpanel" aria-labelledby="tab-objects" hidden>
+    <div class="obj-bar">
+      <div class="seg" role="radiogroup" aria-label="Show">
+        <label><input type="radio" name="objkind" value="all" checked><span>All <b id="n-all"></b></span></label>
+        <label><input type="radio" name="objkind" value="sub"><span>Copy subscriptions <b id="n-sub"></b></span></label>
+        <label><input type="radio" name="objkind" value="reg"><span>Registrations <b id="n-reg"></b></span></label>
+      </div>
+      <input type="search" id="obj-filter" placeholder="Filter: dev3, mesh, retiring…" aria-label="Filter by broker or kind" spellcheck="false">
+      <p class="obj-sum" id="obj-sum"></p>
+    </div>
+    <div class="obj-scroll"><table class="otable" id="otable"></table></div>
+  </div>
+  <pre class="console" id="console" role="tabpanel" aria-labelledby="tab-console" hidden></pre>
+</section>
+
+<dialog id="dlg-found">
+  <form method="dialog">
+    <h2>Found the swarm</h2>
+    <p>The mock first election: the Leader takes the lock and its reconciler writes every registration and copy subscription.</p>
+    <label>Leader <select name="leader"></select></label>
+    <label>Replica <select name="replica"></select></label>
+    <div class="dlg-actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="primary">Found swarm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-deploy">
+  <form method="dialog">
+    <h2>Deploy a service</h2>
+    <p>The Leader's DSM plans the service into its DDM. Copies carry the plan to every device, results come back as device records (M1 to M13).</p>
+    <label>Service name <input name="service" value="yolo" pattern="[A-Za-z0-9_\-]{1,40}" required></label>
+    <label>Submodels <input name="submodels" type="number" min="1" max="12" value="3" required></label>
+    <div class="dlg-actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="primary">Deploy service</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-scenario" class="wide">
+  <form method="dialog">
+    <h2>Run a scenario</h2>
+    <p>Each scenario acts on the live swarm, measures how long the swarm takes to elect and the federation to match the plan again, checks that the records stay readable, and ends with the checks of <code>swarmctl verify</code>.</p>
+    <div class="scenario-list" id="scenario-list"></div>
+    <label class="p-count">How many devices <input name="count" type="number" min="1" max="10" value="2"></label>
+    <label class="p-device">New Leader <select name="device"></select></label>
+    <div class="dlg-actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="primary">Run scenario</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="assertive"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,219 @@
+# CogNets broker federation demo - see README.md
+#
+#   docker compose up -d --build          3 Full devices + laptop broker + web console
+#   open http://localhost:8090            the web console (map, controls, queries)
+#   ./swarmctl found --leader dev1 --replica dev2
+#   ./swarmctl watch
+#   docker compose --profile join up -d --wait dev4-agent   a 4th device joins at run time
+#   docker compose --profile join down -v --remove-orphans  remove everything (devices added from the console too)
+#
+# Every Full device = its own MongoDB + NDS broker + DDM broker + one agent mocking
+# the non-broker blocks. Brokers are configured through ORIONLD_* variables, so the
+# same file runs the official release and a build of this fork (see README, "Versions").
+
+name: cognets-fed
+
+x-broker: &broker
+  image: ${ORION_LD_IMAGE:-fiware/orion-ld:1.12.0}
+  platform: ${ORION_LD_PLATFORM:-linux/amd64}
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-sf", "http://localhost:1026/ngsi-ld/ex/v1/version"]
+    interval: 3s
+    timeout: 2s
+    retries: 40
+
+x-broker-env: &broker-env
+  ORIONLD_EXPERIMENTAL: "TRUE"          # the current (mongoc) implementation; distributed ops live there
+  ORIONLD_DISTRIBUTED: "TRUE"           # forward requests through context source registrations
+  ORIONLD_WIP: "entityMaps"             # federated GET /entities (still flagged work-in-progress)
+  ORIONLD_TRQ_POOL_SIZE: "0"            # 1.12.0: thread-per-connection; its MHD thread pool corrupts the heap under load (#1943)
+  ORIONLD_DIST_OP_TIMEOUT: "${DIST_OP_TIMEOUT_MS:-1000}"  # develop builds only; 1.12.0 hard-codes 5000 ms and ignores this
+  ORIONLD_LOG_LEVEL: "WARN"
+  ORIONLD_DISABLE_FILE_LOG: "TRUE"
+  ORIONLD_LOG_FOR_HUMANS: "TRUE"
+
+x-mongo: &mongo
+  image: ${MONGO_IMAGE:-mongo:4.4}      # 1.12.0 on MongoDB 6.0: legacy driver fails at start-up (OP_QUERY), broker never listens (F-L)
+  restart: unless-stopped
+  command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
+  healthcheck:
+    test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+
+x-sim: &sim
+  build: ./sim
+  image: cognets-fed/sim:latest
+  restart: unless-stopped
+  volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro"]   # code mounted: edit + restart, no rebuild
+  environment: &sim-env
+    SWARM_CONFIG: /config/swarm.json
+    KPI_PERIOD_S: ${KPI_PERIOD_S:-1}
+    ROUND_PERIOD_S: ${ROUND_PERIOD_S:-4}
+    LEASE_TIMEOUT_S: ${LEASE_TIMEOUT_S:-4}
+    STALE_AFTER_S: ${STALE_AFTER_S:-3}
+    EVICT_AFTER_S: ${EVICT_AFTER_S:-5}
+    RECONCILE_PERIOD_S: ${RECONCILE_PERIOD_S:-5}
+
+services:
+
+  # ---------------------------------------------------------------- shared infrastructure
+
+  context:                               # self-hosted JSON-LD @context (versioned URL: brokers cache contexts by URL)
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes: ["./context:/usr/share/nginx/html:ro"]
+
+  testpeer:                              # blackhole (:1026) and notification sink (:8080) for `swarmctl findings`
+    <<: *sim
+    command: ["python", "-m", "cognets_sim.testpeer"]
+
+  # ---------------------------------------------------------------- Terminal device (laptop) - not a swarm member
+
+  laptop-mongo:
+    <<: *mongo
+    volumes: ["laptop-db:/data/db"]
+
+  laptop-broker:
+    <<: *broker
+    depends_on: { laptop-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: laptop-mongo, ORIONLD_MONGO_DB: laptop, ORIONLD_BROKER_ID: laptop-broker }
+    ports: ["${LAPTOP_PORT:-10026}:1026"]
+
+  findings-broker:                       # only for the -noNotifyFalseUpdate reproducer (F-H); not part of the swarm
+    <<: *broker
+    depends_on: { laptop-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: laptop-mongo, ORIONLD_MONGO_DB: findings,
+                   ORIONLD_BROKER_ID: findings-broker, ORIONLD_NO_NOTIFY_FALSE_UPDATE: "TRUE" }
+
+  # ---------------------------------------------------------------- Full device dev1
+
+  dev1-mongo: { <<: *mongo, volumes: ["dev1-db:/data/db"] }
+  dev1-nds:
+    <<: *broker
+    depends_on: { dev1-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev1-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: dev1-nds }
+    ports: ["11026:1026"]
+  dev1-ddm:
+    <<: *broker
+    depends_on: { dev1-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev1-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev1-ddm }
+    ports: ["11027:1026"]
+  dev1-agent:
+    <<: *sim
+    depends_on: { dev1-nds: { condition: service_healthy }, dev1-ddm: { condition: service_healthy } }
+    environment: { <<: *sim-env, DEVICE_ID: dev1 }
+    ports: ["11080:8080"]
+
+  # ---------------------------------------------------------------- Full device dev2
+
+  dev2-mongo: { <<: *mongo, volumes: ["dev2-db:/data/db"] }
+  dev2-nds:
+    <<: *broker
+    depends_on: { dev2-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev2-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: dev2-nds }
+    ports: ["12026:1026"]
+  dev2-ddm:
+    <<: *broker
+    depends_on: { dev2-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev2-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev2-ddm }
+    ports: ["12027:1026"]
+  dev2-agent:
+    <<: *sim
+    depends_on: { dev2-nds: { condition: service_healthy }, dev2-ddm: { condition: service_healthy } }
+    environment: { <<: *sim-env, DEVICE_ID: dev2 }
+    ports: ["12080:8080"]
+
+  # ---------------------------------------------------------------- Full device dev3
+
+  dev3-mongo: { <<: *mongo, volumes: ["dev3-db:/data/db"] }
+  dev3-nds:
+    <<: *broker
+    depends_on: { dev3-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev3-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: dev3-nds }
+    ports: ["13026:1026"]
+  dev3-ddm:
+    <<: *broker
+    depends_on: { dev3-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev3-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev3-ddm }
+    ports: ["13027:1026"]
+  dev3-agent:
+    <<: *sim
+    depends_on: { dev3-nds: { condition: service_healthy }, dev3-ddm: { condition: service_healthy } }
+    environment: { <<: *sim-env, DEVICE_ID: dev3 }
+    ports: ["13080:8080"]
+
+  # ---------------------------------------------------------------- Full device dev4 (joins later: --profile join)
+
+  dev4-mongo: { <<: *mongo, volumes: ["dev4-db:/data/db"], profiles: ["join"] }
+  dev4-nds:
+    <<: *broker
+    profiles: ["join"]
+    depends_on: { dev4-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev4-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: dev4-nds }
+    ports: ["14026:1026"]
+  dev4-ddm:
+    <<: *broker
+    profiles: ["join"]
+    depends_on: { dev4-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev4-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev4-ddm }
+    ports: ["14027:1026"]
+  dev4-agent:
+    <<: *sim
+    profiles: ["join"]
+    depends_on: { dev4-nds: { condition: service_healthy }, dev4-ddm: { condition: service_healthy } }
+    environment: { <<: *sim-env, DEVICE_ID: dev4 }
+    ports: ["14080:8080"]
+
+  # ---------------------------------------------------------------- Full device dev5 (spare: joins from the web console, or --profile join up dev5-agent)
+
+  dev5-mongo: { <<: *mongo, volumes: ["dev5-db:/data/db"], profiles: ["join"] }
+  dev5-nds:
+    <<: *broker
+    profiles: ["join"]
+    depends_on: { dev5-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev5-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: dev5-nds }
+    ports: ["15026:1026"]
+  dev5-ddm:
+    <<: *broker
+    profiles: ["join"]
+    depends_on: { dev5-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev5-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev5-ddm }
+    ports: ["15027:1026"]
+  dev5-agent:
+    <<: *sim
+    profiles: ["join"]
+    depends_on: { dev5-nds: { condition: service_healthy }, dev5-ddm: { condition: service_healthy } }
+    environment: { <<: *sim-env, DEVICE_ID: dev5 }
+    ports: ["15080:8080"]
+
+  # ---------------------------------------------------------------- web console (http://localhost:8090)
+
+  ui:
+    <<: *sim
+    command: ["python", "-m", "cognets_sim.ui"]
+    # The Docker socket lets the console switch devices off/on, cut them off and create dev4/dev5.
+    # Whoever reaches the port controls Docker on this machine: it is published on 127.0.0.1 only.
+    volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro", "./ui:/ui:ro",
+              "${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"]
+    environment: { <<: *sim-env, ORION_LD_IMAGE: "${ORION_LD_IMAGE:-fiware/orion-ld:1.12.0}", MAX_DEVICES: "${MAX_DEVICES:-10}" }
+    ports: ["127.0.0.1:${UI_PORT:-8090}:8090"]
+
+  # ---------------------------------------------------------------- operator CLI (run on demand: ./swarmctl ...)
+
+  swarmctl:
+    <<: *sim
+    profiles: ["tools"]
+    restart: "no"
+    entrypoint: ["python", "-m", "cognets_sim.swarmctl"]
+    environment: { <<: *sim-env, ORION_LD_IMAGE: "${ORION_LD_IMAGE:-fiware/orion-ld:1.12.0}" }
+
+volumes:
+  laptop-db:
+  dev1-db:
+  dev2-db:
+  dev3-db:
+  dev4-db:
+  dev5-db:

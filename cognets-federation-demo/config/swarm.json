@@ -1,0 +1,13 @@
+{
+  "_comment": "Address book of the demo. In the real system this is what the installer gives a device (the address of at least one living member). Membership is NOT taken from this file: a device is a member only after it has joined the swarm. Devices added at run time (devN not listed below) are reached through deviceTemplate, i.e. the Docker DNS names of their containers.",
+  "deviceTemplate": { "nds": "http://{id}-nds:1026", "ddm": "http://{id}-ddm:1026", "agent": "http://{id}-agent:8080" },
+  "contextUrl": "http://context/cognets-v1.jsonld",
+  "laptopBroker": "http://laptop-broker:1026",
+  "devices": [
+    { "id": "dev1", "nds": "http://dev1-nds:1026", "ddm": "http://dev1-ddm:1026", "agent": "http://dev1-agent:8080" },
+    { "id": "dev2", "nds": "http://dev2-nds:1026", "ddm": "http://dev2-ddm:1026", "agent": "http://dev2-agent:8080" },
+    { "id": "dev3", "nds": "http://dev3-nds:1026", "ddm": "http://dev3-ddm:1026", "agent": "http://dev3-agent:8080" },
+    { "id": "dev4", "nds": "http://dev4-nds:1026", "ddm": "http://dev4-ddm:1026", "agent": "http://dev4-agent:8080" },
+    { "id": "dev5", "nds": "http://dev5-nds:1026", "ddm": "http://dev5-ddm:1026", "agent": "http://dev5-agent:8080" }
+  ]
+}
