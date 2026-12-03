@@ -36,6 +36,14 @@ def agent_get(dev, path="/state", timeout=(0.4, 0.8)):
         return None
 
 
+def csr_status(dev, timeout=(0.4, 0.8)):
+    """Status of the Context Source Registry of a device (GET /csr/v1/status), None if it does not answer."""
+    try:
+        return http.get(cfg.device(dev).csr + "/csr/v1/status", timeout=timeout).json()
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+
+
 def agent_post(dev, path, body, timeout=(0.5, 10)):
     try:
         r = http.post(cfg.device(dev).agent + path, json=body, timeout=timeout)
@@ -167,9 +175,15 @@ def render_status(sts, objs, lap):
         lines.append(f"  total {total_r} registrations, {total_s} copy subscriptions"
                      + (f", {retiring} being retired" if retiring else "")
                      + f"   (plan for n={n}: n + n(n-1) + n = {regs} registrations, (n-1) + 2n = {subs} subscriptions)")
+    if ls and ls.get("csr"):
+        c = ls["csr"]
+        lines.append(f"  CSR of the Leader ({ls['device']}-csr): " + (
+            "does not answer its agent - nobody maintains the federation" if not c.get("reachable")
+            else f"active, lease {c.get('leaseRemainingS')} s, " + ("current state applied" if c.get("applied") else "applying the current state")
+            if c.get("active") else "passive - nobody maintains the federation"))
     if ls and ls.get("lastReconcile"):
         r = ls["lastReconcile"]
-        lines.append(f"  last reconcile {r['at'][11:19]} ({r['seconds']} s): created {r['created']}, "
+        lines.append(f"  last pass {r['at'][11:19]} ({r['seconds']} s): created {r['created']}, "
                      f"revived {r.get('revived', 0)}, retired {r.get('retired', 0)}, deleted {r['deleted']}, "
                      f"backfilled {sum(r['backfilled'].values())}, unreachable {r['unreachable'] or 'none'}")
     lines.append("")

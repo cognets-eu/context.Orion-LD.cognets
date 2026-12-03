@@ -144,8 +144,15 @@ def settled():
         # ... and delivering: a revived copy keeps its old "failed" status until its next notification succeeds
         if any(s.get("notification", {}).get("status") == "failed" for s in federation.active(subs)):
             return None
-    views = {d: (s["era"], s["leader"]) for d, s in v["sts"].items() if s and d in members}
+    # ... and every member knows the same era, Leader and members. Members travel with the lock's renewals
+    # (once a second): a swarm cut down before a new member is known to all cannot elect (stale majorities).
+    views = {d: (s["era"], s["leader"], tuple(sorted(s.get("members") or []))) for d, s in v["sts"].items() if s and d in members}
     if len(views) != len(members) or len(set(views.values())) != 1:
+        return None
+    # ... and the Leader's CSR has finished a pass for exactly this state: the objects can match the plan
+    # while the backfill of a new copy is still under way.
+    st = ctl.csr_status(v["leader"])
+    if not (st and st.get("applied") and st.get("era") == v["era"] and sorted(st.get("members") or []) == sorted(members)):
         return None
     v["plan"] = plan.counts()
     return v

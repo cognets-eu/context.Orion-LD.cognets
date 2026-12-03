@@ -344,7 +344,7 @@ class Monitor:
         for svc, c in cs.items():
             st = infos[svc].get("State", {})
             published = (infos[svc].get("NetworkSettings") or {}).get("Ports") or {}
-            port = next((b["HostPort"] for k in ("1026/tcp", "8080/tcp") for b in (published.get(k) or []) if b.get("HostPort")), None)
+            port = next((b["HostPort"] for k in ("1026/tcp", "8080/tcp", "8220/tcp") for b in (published.get(k) or []) if b.get("HostPort")), None)
             out[svc] = {"state": c["State"], "health": (st.get("Health") or {}).get("Status"),
                         "restarts": infos[svc].get("RestartCount", 0), "startedAt": st.get("StartedAt"), "port": port}
         return out, cs

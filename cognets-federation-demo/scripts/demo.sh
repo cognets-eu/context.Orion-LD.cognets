@@ -38,7 +38,7 @@ verify_until_ok() {  # the swarm needs a few seconds to settle after a change
   cat "$out"; rm -f "$out"; check_restarts; return 1
 }
 
-bold "0. Start from scratch: 3 Full devices (MongoDB + NDS + DDM + agent each), the laptop broker and the web console"
+bold "0. Start from scratch: 3 Full devices (MongoDB + NDS + DDM + CSR + agent each), the laptop broker and the web console"
 pause
 run docker compose --profile join down -v --remove-orphans >/dev/null 2>&1 || true
 run docker compose up -d --build --wait
@@ -50,8 +50,8 @@ pause
 run ./swarmctl status
 
 bold "2. Found the swarm: dev1 is Leader, dev2 Replica (mock first election)"
-say "The Leader's DRM duty runs the federation reconciler: it writes the CSR registrations and copy"
-say "subscriptions into every broker and backfills the new copy targets."
+say "The Leader's lock tells the CSR of its device the swarm state. That CSR (container dev1-csr) writes the"
+say "registrations and copy subscriptions into every broker and backfills the new copy targets."
 pause
 run ./swarmctl found --leader dev1 --replica dev2
 run ./swarmctl federation
@@ -67,7 +67,7 @@ run ./swarmctl deploy yolo --submodels 3
 
 bold "5. A participant (dev3) is cut off WITHOUT warning"
 say "Its containers are frozen: peers still connect, but nothing answers. Watch the federated reads:"
-say "each one waits for the frozen peer until the Leader evicts dev3 (~5 s) and the reconciler"
+say "each one waits for the frozen peer until the Leader evicts dev3 (~5 s) and its CSR"
 say "retires the objects pointing at it: neutralised at once (reads are fast again), deleted 7 s later"
 say "(deleting them at once can crash Orion-LD 1.12.0, finding F-N). The data never disappears: copies are local."
 pause
@@ -76,15 +76,15 @@ run ./swarmctl query Device --repeat 10 --interval 0.5
 run ./swarmctl status
 check_restarts
 
-bold "6. dev3 comes back: its NDR rejoins through the Leader, the reconciler re-creates its federation"
+bold "6. dev3 comes back: its NDR rejoins through the Leader, the Leader's CSR re-creates its federation"
 pause
 run scripts/device.sh restore dev3
 sleep 6
 verify_until_ok
 
 bold "7. The LEADER (dev1) is cut off without warning"
-say "The Replica (dev2) takes the lock after the lease timeout (4 s), re-points every copy to"
-say "itself and a new Replica, backfills it, and evicts dev1 after the grace period."
+say "The Replica (dev2) takes the lock after the lease timeout (4 s). Its CSR (dev2-csr) becomes active, re-points"
+say "every copy to dev2 and a new Replica and backfills it; dev1 is evicted after the grace period."
 pause
 run scripts/device.sh cut dev1
 run ./swarmctl query Device --repeat 12 --interval 1
@@ -94,7 +94,8 @@ say "dev1's records survived its loss - they live in the copies:"
 run ./swarmctl service yolo
 
 bold "8. The old Leader comes back: it learns the new era, steps down and rejoins as a participant"
-say "The reconciler removes the subscriptions it left behind (they could not have echoed: issuedBy filter)."
+say "Its own CSR stays passive: the lease ran out while it was frozen. The new Leader's CSR removes the"
+say "subscriptions it left behind (they could not have echoed: issuedBy filter)."
 pause
 run scripts/device.sh restore dev1
 sleep 6

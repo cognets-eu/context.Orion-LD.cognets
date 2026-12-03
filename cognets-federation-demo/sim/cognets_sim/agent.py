@@ -16,7 +16,10 @@ On the device holding the lock (the Leader):
   SGA   plays a round every ROUND_PERIOD_S from the bids in its DDM        (mock)
   DSM   POST /model/execute -> writes Model + Submodels into its DDM       (mock)
   DRM   membership from the life-signs copied into its DDM; eviction       (mock)
-  CSR   runs federation.reconcile()  <- the real broker-layer logic
+The federation itself (registrations, copies, backfill) is NOT in here: it is the
+Context Source Registry, a component of its own in the container devN-csr. All this
+agent does for it is what the real lock/DRM block must do: tell the CSR of its own
+device the swarm state, and for how long the device may act as Leader (csr_tick).
 
 Rules every mock block follows - the contract real blocks must follow too:
   * write only to the brokers of its own device (never to a remote broker);
@@ -82,8 +85,11 @@ class Agent:
         # Leader duties
         self.membership = {}         # dev -> {"status", "joinedAt", "kpiAgeS"}
         self.joined_mono = {}        # dev -> monotonic time of its (re)join, for the eviction grace
-        self.reconcile_now = threading.Event()
-        self.last_reconcile = None
+        self.reconcile_now = threading.Event()   # the swarm state changed: tell the CSR now, and ask it for a pass
+        self.last_reconcile = None                # the CSR's last pass, as its answers report it
+        self.csr_seen = None                      # the CSR's own events already shown in this agent's event list
+        self.csr_http = requests.Session()
+        self.csr = {"reachable": None}            # this device's CSR as last seen
         self.round = 0
         # Participant view
         self.last_result_round, self.last_share, self.last_latency_ms = 0, None, None
@@ -442,24 +448,46 @@ class Agent:
         self.ddm.upsert([self.swarm_entity(C.GAME_RESULT_ID, "GameResult", round=self.round, era=era,
                                            shares=shares, participants=active)])
 
-    def reconcile_tick(self):
-        self.reconcile_now.wait(C.RECONCILE_PERIOD_S)
+    def csr_tick(self):
+        """Lock/DRM -> CSR: tell this device's Context Source Registry the swarm state.
+
+        This is the whole integration with the CSR component: PUT the state whenever it changes and at
+        least once per lease, with `leaseS` = for how long this device may still act as Leader (0 when it
+        does not hold the lock). The CSR reconciles on its own while the lease runs, and stops when it lapses.
+        """
+        kicked = self.reconcile_now.wait(C.CSR_PUSH_PERIOD_S)
         self.reconcile_now.clear()
-        if not self.acting_leader():
-            return
         v = self.view()
-        t0 = mono()
-        plan, report = federation.reconcile(self.cfg, v["members"], self.me, v["replica"])
-        regs, subs = plan.counts()
-        self.last_reconcile = {"at": now_iso(), "seconds": round(mono() - t0, 2), "registrations": regs,
-                               "copySubscriptions": subs, "created": len(report.created), "revived": len(report.revived),
-                               "retired": len(report.retired), "deleted": len(report.deleted),
-                               "backfilled": report.backfilled, "unreachable": sorted(set(report.unreachable)),
-                               "errors": report.errors[:5]}
-        if report.changed() or report.errors:
-            self.event("federation: %s", report.summary())
-            for e in report.errors[:5]:
-                log.warning("reconcile: %s", e)
+        with self.lk:
+            holds = self.leader == self.me and self.era > 0
+            lease = max(0.0, C.LEASE_TIMEOUT_S - (mono() - self.lease_ok_at)) if holds else 0.0
+        body = federation.swarm_state(self.cfg, v["members"], v["leader"], v["replica"], era=v["era"], lease_s=round(lease, 2))
+        try:
+            r = self.csr_http.put(self.dev.csr + "/csr/v1/swarm", json=body, timeout=(0.5, 2))
+            st = r.json()
+            if r.status_code != 200:
+                raise ValueError(f"HTTP {r.status_code}: {st.get('error')}")
+            if kicked and st.get("active"):
+                self.csr_http.post(self.dev.csr + "/csr/v1/reconcile", timeout=(0.5, 2))
+        except (requests.RequestException, ValueError) as e:
+            if self.csr.get("reachable") is not False:
+                self.event("CSR of this device does not take the swarm state: %s", str(e)[:120])
+            self.csr = {"reachable": False}
+            return
+        if self.csr.get("reachable") is False:
+            self.event("CSR of this device answers again")
+        self.csr = {"reachable": True, "active": st.get("active"), "applied": st.get("applied"),
+                    "leaseRemainingS": st.get("leaseRemainingS")}
+        # Show what the CSR did in this agent's event list. Its own events are the source: lastReconcile is
+        # only the latest pass, and a pass that did something is often followed by a quiet one within the second.
+        events = st.get("events") or []
+        if self.csr_seen is not None:
+            for line in events:
+                text = line.partition(" ")[2]
+                if line not in self.csr_seen and text.startswith(("federation:", "pass stopped:")):
+                    self.event("%s", text)
+        self.csr_seen = set(events)
+        self.last_reconcile = st.get("lastReconcile")
 
     def execute_model(self, service, n):
         """DSM (M1-M5): plan the service from the latest game result and write it into this DDM."""
@@ -601,6 +629,7 @@ class Agent:
                              "lastShare": self.last_share, "lastResultLatencyMs": self.last_latency_ms,
                              "membership": self.membership if self.leader == self.me else None,
                              "lastReconcile": self.last_reconcile if self.leader == self.me else None,
+                             "csr": self.csr,
                              "events": list(self.events)[-12:]}
         if path == "/lock/view":
             return 200, ({"era": 0, "leader": None, "replica": None, "members": [], "left": True} if self.left else self.view())
@@ -761,7 +790,7 @@ def main():
     loop("join", 2.0, agent.join_tick)
     loop("drm", 1.0, agent.drm_tick)
     loop("sga", C.ROUND_PERIOD_S, agent.sga_tick)
-    loop("csr", 0.0, agent.reconcile_tick)
+    loop("csr", 0.0, agent.csr_tick)
     while True:
         time.sleep(3600)
 

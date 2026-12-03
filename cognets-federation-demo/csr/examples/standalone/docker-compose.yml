@@ -1,0 +1,83 @@
+# The Context Source Registry with nothing around it but brokers - see ../../README.md, "Try it on its own".
+#
+# Two Full devices, alpha and beta. Each one is a MongoDB, an NDS broker, a DDM broker and a CSR.
+# There is no lock, no DRM and no other block: ./try.sh plays their part with curl.
+#
+#   docker compose up -d --build --wait
+#   ./try.sh
+#   docker compose down -v
+
+name: csr-standalone
+
+x-broker: &broker
+  image: ${ORION_LD_IMAGE:-fiware/orion-ld:1.12.0}
+  platform: ${ORION_LD_PLATFORM:-linux/amd64}
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-sf", "http://localhost:1026/ngsi-ld/ex/v1/version"]
+    interval: 3s
+    timeout: 2s
+    retries: 40
+
+x-broker-env: &broker-env                # what the CSR needs from a broker (README, "What the brokers need")
+  ORIONLD_EXPERIMENTAL: "TRUE"
+  ORIONLD_DISTRIBUTED: "TRUE"
+  ORIONLD_WIP: "entityMaps"
+  ORIONLD_TRQ_POOL_SIZE: "0"
+  ORIONLD_LOG_LEVEL: "WARN"
+  ORIONLD_DISABLE_FILE_LOG: "TRUE"
+
+x-mongo: &mongo
+  image: ${MONGO_IMAGE:-mongo:4.4}
+  restart: unless-stopped
+  command: ["--quiet", "--wiredTigerCacheSizeGB", "0.25"]
+  tmpfs: ["/data/db"]
+  healthcheck:
+    test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+
+x-csr: &csr
+  build: ../..
+  image: ${CSR_IMAGE:-cognets/csr:dev}
+  restart: unless-stopped
+
+services:
+
+  context:                               # the swarm's JSON-LD @context: any URL every broker can fetch will do
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes: ["../../../context:/usr/share/nginx/html:ro"]
+
+  alpha-mongo: { <<: *mongo }
+  alpha-nds:
+    <<: *broker
+    depends_on: { alpha-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: alpha-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: alpha-nds }
+    ports: ["21026:1026"]
+  alpha-ddm:
+    <<: *broker
+    depends_on: { alpha-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: alpha-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: alpha-ddm }
+    ports: ["21027:1026"]
+  alpha-csr:
+    <<: *csr
+    environment: { CSR_DEVICE_ID: alpha, CSR_CONTEXT_URL: http://context/cognets-v1.jsonld }
+    ports: ["21220:8220"]
+
+  beta-mongo: { <<: *mongo }
+  beta-nds:
+    <<: *broker
+    depends_on: { beta-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: beta-mongo, ORIONLD_MONGO_DB: nds, ORIONLD_BROKER_ID: beta-nds }
+    ports: ["22026:1026"]
+  beta-ddm:
+    <<: *broker
+    depends_on: { beta-mongo: { condition: service_healthy }, context: { condition: service_started } }
+    environment: { <<: *broker-env, ORIONLD_MONGO_HOST: beta-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: beta-ddm }
+    ports: ["22027:1026"]
+  beta-csr:
+    <<: *csr
+    environment: { CSR_DEVICE_ID: beta, CSR_CONTEXT_URL: http://context/cognets-v1.jsonld }
+    ports: ["22220:8220"]

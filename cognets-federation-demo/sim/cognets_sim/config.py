@@ -10,7 +10,8 @@ where it is written and how it travels:
   LOCAL   written at the NDS of the device and never federated
 
 Readers find what is not held locally through read-only context source
-registrations (see federation.py).
+registrations. Both are kept by the Context Source Registry (the csr component), which is
+where the SWARM and DEVICE lists are configured (CSR_SWARM_TYPES, CSR_DEVICE_TYPES).
 """
 
 import json
@@ -18,8 +19,8 @@ import os
 import re
 from dataclasses import dataclass
 
-SWARM_TYPES = ["SwarmContext", "SwarmMembership", "GameResult", "Model", "Submodel", "SwarmProbe"]
-DEVICE_TYPES = ["Device", "DeviceKPI", "NodeBid", "WorkloadStatus", "DeviceProbe"]
+from cognets_csr.settings import DEVICE_TYPES, SWARM_TYPES  # noqa: F401 - the entity classes the CSR federates
+
 LOCAL_TYPES = ["LockState"]
 
 SWARM_CONTEXT_ID = "urn:ngsi-ld:SwarmContext:cognets"
@@ -35,7 +36,7 @@ ROUND_PERIOD_S = _f("ROUND_PERIOD_S", 4)          # SGA: game round period on th
 LEASE_TIMEOUT_S = _f("LEASE_TIMEOUT_S", 4)        # mock lock: holder steps down / Replica takes over after this
 STALE_AFTER_S = _f("STALE_AFTER_S", 3)            # DRM: a member whose last KPI copy is older is "stale"
 EVICT_AFTER_S = _f("EVICT_AFTER_S", 5)            # DRM: ... and older than this is "left" (evicted)
-RECONCILE_PERIOD_S = _f("RECONCILE_PERIOD_S", 5)  # federation reconciler: anti-entropy period
+CSR_PUSH_PERIOD_S = _f("CSR_PUSH_PERIOD_S", 1)    # lock: how often a device tells its CSR the swarm state (and renews its lease)
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class Device:
     nds: str
     ddm: str
     agent: str
+    csr: str
 
 
 DEVICE_ID = re.compile(r"^dev([1-9][0-9]?)$")    # dev1 ... dev99
@@ -68,7 +70,7 @@ class Config:
             raw = json.load(fh)
         self.context_url = raw["contextUrl"]
         self.laptop_broker = raw["laptopBroker"]
-        self.devices = [Device(d["id"], d["nds"], d["ddm"], d["agent"]) for d in raw["devices"]]
+        self.devices = [Device(d["id"], d["nds"], d["ddm"], d["agent"], d["csr"]) for d in raw["devices"]]
         self._by_id = {d.id: d for d in self.devices}
         self.template = raw.get("deviceTemplate")
 

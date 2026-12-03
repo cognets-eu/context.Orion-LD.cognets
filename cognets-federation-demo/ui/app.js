@@ -946,17 +946,19 @@ function deviceLive(d) {
       const backfilled = Object.values(r.backfilled || {}).reduce((x, y) => x + y, 0);
       // Brokers of empty or switched-off slots never answer; only the others are worth a warning.
       const silent = (r.unreachable || []).filter((b) => { const x = device(devOf(b)); return !x || !["absent", "off"].includes(x.power); });
-      h += `<h3>Last reconcile of the federation</h3><p>${esc(r.at.slice(11, 19))} UTC, ${r.seconds} s: created ${r.created}, revived ${r.revived ?? 0}, retired ${r.retired ?? 0}, deleted ${r.deleted}, backfilled ${backfilled} records.${silent.length ? ` <span class="warn">Not answering: ${esc(silent.join(", "))}.</span>` : ""}</p>`;
+      h += `<h3>Last pass of this device's CSR over the federation</h3><p>${esc(r.at.slice(11, 19))} UTC, ${r.seconds} s: created ${r.created}, revived ${r.revived ?? 0}, retired ${r.retired ?? 0}, deleted ${r.deleted}, backfilled ${backfilled} records.${silent.length ? ` <span class="warn">Not answering: ${esc(silent.join(", "))}.</span>` : ""}</p>`;
     }
   } else if (d.power === "on") {
     h += `<p class="muted">The agent does not answer yet.</p>`;
   }
   if (d.parts) {
-    h += `<h3>Containers</h3><ul class="rows">` + ["mongo", "nds", "ddm", "agent"].map((p) => {
+    h += `<h3>Containers</h3><ul class="rows">` + ["mongo", "nds", "ddm", "csr", "agent"].map((p) => {
       const c = d.parts[p];
       if (!c) return `<li><span class="what">${p}</span><span class="muted">not created</span></li>`;
       const b = S.snap.brokers[`${d.id}-${p}`];
-      const extra = b && b.reachable ? `, up ${uptime(b.uptime)}` : "";
+      const csr = p === "csr" && a && a.csr && c.state === "running"
+        ? (a.csr.reachable === false ? ", not answering its agent" : a.csr.active ? ", active: reconciles the federation" : a.csr.reachable ? ", passive: its device does not lead" : "") : "";
+      const extra = (b && b.reachable ? `, up ${uptime(b.uptime)}` : "") + csr;
       return `<li><span class="what">${p}</span><span>${esc(c.state)}${c.health ? `, ${esc(c.health)}` : ""}${extra}</span>
         ${c.restarts ? `<span class="detail warn">Restarted ${c.restarts} times by Docker after a crash (see finding F-N in the README).</span>` : ""}</li>`;
     }).join("") + `</ul>`;

@@ -7,9 +7,10 @@
 #   docker compose --profile join up -d --wait dev4-agent   a 4th device joins at run time
 #   docker compose --profile join down -v --remove-orphans  remove everything (devices added from the console too)
 #
-# Every Full device = its own MongoDB + NDS broker + DDM broker + one agent mocking
-# the non-broker blocks. Brokers are configured through ORIONLD_* variables, so the
-# same file runs the official release and a build of this fork (see README, "Versions").
+# Every Full device = its own MongoDB + NDS broker + DDM broker + CSR (the Context Source
+# Registry, ./csr: the component that keeps the brokers federated) + one agent mocking the
+# other blocks. Brokers are configured through ORIONLD_* variables, so the same file runs
+# the official release and a build of this fork (see README, "Versions").
 
 name: cognets-fed
 
@@ -43,11 +44,22 @@ x-mongo: &mongo
     timeout: 3s
     retries: 30
 
+x-csr: &csr                              # the Context Source Registry: one per Full device, see csr/README.md
+  build: ./csr
+  image: ${CSR_IMAGE:-cognets/csr:dev}
+  restart: unless-stopped
+  # no code mounted, no dependency on the brokers: it runs exactly as it would next to real blocks
+
+x-csr-env: &csr-env
+  CSR_CONTEXT_URL: http://context/cognets-v1.jsonld
+  CSR_RECONCILE_PERIOD_S: ${RECONCILE_PERIOD_S:-5}
+
 x-sim: &sim
-  build: ./sim
+  build: { context: ., dockerfile: sim/Dockerfile }
   image: cognets-fed/sim:latest
   restart: unless-stopped
-  volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro"]   # code mounted: edit + restart, no rebuild
+  # code mounted: edit + restart, no rebuild (cognets_csr is the CSR's library, used here for the plan and the NGSI-LD client)
+  volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro", "./csr/cognets_csr:/app/cognets_csr:ro"]
   environment: &sim-env
     SWARM_CONFIG: /config/swarm.json
     KPI_PERIOD_S: ${KPI_PERIOD_S:-1}
@@ -55,7 +67,6 @@ x-sim: &sim
     LEASE_TIMEOUT_S: ${LEASE_TIMEOUT_S:-4}
     STALE_AFTER_S: ${STALE_AFTER_S:-3}
     EVICT_AFTER_S: ${EVICT_AFTER_S:-5}
-    RECONCILE_PERIOD_S: ${RECONCILE_PERIOD_S:-5}
 
 services:
 
@@ -101,9 +112,14 @@ services:
     depends_on: { dev1-mongo: { condition: service_healthy }, context: { condition: service_started } }
     environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev1-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev1-ddm }
     ports: ["11027:1026"]
+  dev1-csr:
+    <<: *csr
+    environment: { <<: *csr-env, CSR_DEVICE_ID: dev1 }
+    ports: ["11220:8220"]
   dev1-agent:
     <<: *sim
-    depends_on: { dev1-nds: { condition: service_healthy }, dev1-ddm: { condition: service_healthy } }
+    depends_on: { dev1-nds: { condition: service_healthy }, dev1-ddm: { condition: service_healthy },
+                  dev1-csr: { condition: service_healthy } }
     environment: { <<: *sim-env, DEVICE_ID: dev1 }
     ports: ["11080:8080"]
 
@@ -120,9 +136,14 @@ services:
     depends_on: { dev2-mongo: { condition: service_healthy }, context: { condition: service_started } }
     environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev2-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev2-ddm }
     ports: ["12027:1026"]
+  dev2-csr:
+    <<: *csr
+    environment: { <<: *csr-env, CSR_DEVICE_ID: dev2 }
+    ports: ["12220:8220"]
   dev2-agent:
     <<: *sim
-    depends_on: { dev2-nds: { condition: service_healthy }, dev2-ddm: { condition: service_healthy } }
+    depends_on: { dev2-nds: { condition: service_healthy }, dev2-ddm: { condition: service_healthy },
+                  dev2-csr: { condition: service_healthy } }
     environment: { <<: *sim-env, DEVICE_ID: dev2 }
     ports: ["12080:8080"]
 
@@ -139,9 +160,14 @@ services:
     depends_on: { dev3-mongo: { condition: service_healthy }, context: { condition: service_started } }
     environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev3-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev3-ddm }
     ports: ["13027:1026"]
+  dev3-csr:
+    <<: *csr
+    environment: { <<: *csr-env, CSR_DEVICE_ID: dev3 }
+    ports: ["13220:8220"]
   dev3-agent:
     <<: *sim
-    depends_on: { dev3-nds: { condition: service_healthy }, dev3-ddm: { condition: service_healthy } }
+    depends_on: { dev3-nds: { condition: service_healthy }, dev3-ddm: { condition: service_healthy },
+                  dev3-csr: { condition: service_healthy } }
     environment: { <<: *sim-env, DEVICE_ID: dev3 }
     ports: ["13080:8080"]
 
@@ -160,10 +186,16 @@ services:
     depends_on: { dev4-mongo: { condition: service_healthy }, context: { condition: service_started } }
     environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev4-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev4-ddm }
     ports: ["14027:1026"]
+  dev4-csr:
+    <<: *csr
+    profiles: ["join"]
+    environment: { <<: *csr-env, CSR_DEVICE_ID: dev4 }
+    ports: ["14220:8220"]
   dev4-agent:
     <<: *sim
     profiles: ["join"]
-    depends_on: { dev4-nds: { condition: service_healthy }, dev4-ddm: { condition: service_healthy } }
+    depends_on: { dev4-nds: { condition: service_healthy }, dev4-ddm: { condition: service_healthy },
+                  dev4-csr: { condition: service_healthy } }
     environment: { <<: *sim-env, DEVICE_ID: dev4 }
     ports: ["14080:8080"]
 
@@ -182,10 +214,16 @@ services:
     depends_on: { dev5-mongo: { condition: service_healthy }, context: { condition: service_started } }
     environment: { <<: *broker-env, ORIONLD_MONGO_HOST: dev5-mongo, ORIONLD_MONGO_DB: ddm, ORIONLD_BROKER_ID: dev5-ddm }
     ports: ["15027:1026"]
+  dev5-csr:
+    <<: *csr
+    profiles: ["join"]
+    environment: { <<: *csr-env, CSR_DEVICE_ID: dev5 }
+    ports: ["15220:8220"]
   dev5-agent:
     <<: *sim
     profiles: ["join"]
-    depends_on: { dev5-nds: { condition: service_healthy }, dev5-ddm: { condition: service_healthy } }
+    depends_on: { dev5-nds: { condition: service_healthy }, dev5-ddm: { condition: service_healthy },
+                  dev5-csr: { condition: service_healthy } }
     environment: { <<: *sim-env, DEVICE_ID: dev5 }
     ports: ["15080:8080"]
 
@@ -196,8 +234,8 @@ services:
     command: ["python", "-m", "cognets_sim.ui"]
     # The Docker socket lets the console switch devices off/on, cut them off and create dev4/dev5.
     # Whoever reaches the port controls Docker on this machine: it is published on 127.0.0.1 only.
-    volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro", "./ui:/ui:ro",
-              "${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"]
+    volumes: ["./config:/config:ro", "./sim/cognets_sim:/app/cognets_sim:ro", "./csr/cognets_csr:/app/cognets_csr:ro",
+              "./ui:/ui:ro", "${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"]
     environment: { <<: *sim-env, ORION_LD_IMAGE: "${ORION_LD_IMAGE:-fiware/orion-ld:1.12.0}", MAX_DEVICES: "${MAX_DEVICES:-10}" }
     ports: ["127.0.0.1:${UI_PORT:-8090}:8090"]
 

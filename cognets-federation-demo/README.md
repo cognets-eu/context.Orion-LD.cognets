@@ -1,8 +1,9 @@
 # CogNets broker federation demo
 
 A self-contained Docker Compose setup that runs the **broker layer** of the CogNets swarm architecture: an
-**NDS** and a **DDM** Orion-LD broker on every Full device, the **CSR federation** between them, and the
-**copies** that keep swarm and device records available when devices fail. All non-broker blocks are
+**NDS** and a **DDM** Orion-LD broker on every Full device, the **CSR** (Context Source Registry) that federates
+them, and the **copies** that keep swarm and device records available when devices fail. The CSR is a component of
+its own, in its own container (`csr/`, see [csr/README.md](csr/README.md)). All other non-broker blocks are
 replaced by small mocks, so the broker layer can be exercised, measured and tested now, before
 the real components are integrated.
 
@@ -10,6 +11,15 @@ Everything below was run and verified with the official `fiware/orion-ld:1.12.0`
 the web console (§3) on 9 November 2026. `scripts/demo.sh` runs every scenario end to end (interactively, or
 with `--auto` straight through). Every automated check passes, and no swarm container crashes (checked through
 Docker's restart counts).
+
+On 2 December 2026 the CSR was moved out of the mock agent into a component of its own, and the automated checks
+were run again: `scripts/demo.sh --auto` (all twelve steps, `verify` 11/11 after each change, the ten findings
+reproduced), every scenario of §3.4, and the component's own tests and stand-alone example
+([csr/README.md](csr/README.md), section 7). All pass, and no swarm container was restarted by Docker. The
+measured values in the tables are still those of November; §3.4 says where the December runs differ. The web
+console was loaded once against the running swarm: the map, the header counts and a device's panel (which now
+lists the CSR container and whether it is active) are right, and the page reports no script error. Its buttons
+were not clicked through again; the scenarios and device actions behind them were run from `swarmctl`.
 
 For presenting, the **web console** at http://localhost:8090 draws the federation live (every copy is a moving
 dot, every registration a dashed line) and puts the controls behind buttons: switch devices off, cut them off,
@@ -43,8 +53,11 @@ the coordination roles** (Leader, Replica), and every Full device runs two Orion
 | **NDS** (Node Device Storage) | the device's own records: Device, DeviceKPI, its bids, its results |
 | **DDM** (Distributed Data Manager) | copies of the swarm records (on every device), plus copies of every device's records (on the Leader and the Replica) |
 
-The **CSR** (Context Source Registry) is not a separate service. It is a set of NGSI-LD **context source
-registrations** stored in the brokers, so that each broker can find records it does not hold itself.
+The **CSR** (Context Source Registry) is the component that keeps those brokers federated. It runs in its own
+container on every Full device (`devN-csr`, port 8220) and only the one on the Leader's device acts. What it
+maintains is stored in the brokers themselves: NGSI-LD **context source registrations**, so that each broker can
+find records it does not hold itself, and the copy subscriptions. The other blocks reach it through one HTTP call
+([csr/README.md](csr/README.md)).
 
 This demo shows, on real Orion-LD brokers:
 
@@ -52,7 +65,7 @@ This demo shows, on real Orion-LD brokers:
   no application code in the data path.
 - **Federated reads** through read-only registrations (n(n−1) between the DDMs, plus local and laptop ones).
 - **Local writes only**: nothing is ever written through a registration.
-- The **lifecycle** of all of the above, kept in step by one idempotent reconciler: founding, a device joining,
+- The **lifecycle** of all of the above, kept in step by one idempotent reconciler (the CSR): founding, a device joining,
   a device cut off without warning, Leader failover, an old Leader coming back, a planned hand-over.
 - **Fault behaviour and numbers**, plus **12 Orion-LD findings** made along the way, 10 of them with automated
   reproducers. One of them (F-N) is a broker crash that the demo's design now works around.
@@ -62,9 +75,9 @@ This demo shows, on real Orion-LD brokers:
 | Part | In this demo | Notes |
 |---|---|---|
 | Orion-LD brokers (NDS, DDM, laptop), MongoDB, `@context` hosting | **real** | official image, configured as in §9 |
-| CSR registrations, copy subscriptions, backfill, clean-up | **real logic** (`sim/cognets_sim/federation.py`) | intended to move into the DDM part / DRM duty, §11 |
+| CSR: registrations, copy subscriptions, backfill, clean-up | **real component** (`csr/`, containers `devN-csr`) | built from its own image, driven only through its HTTP API, §11 |
 | Entity classes (who writes what where, how it travels) | **real design** (`config.py`) | §5.2 |
-| NDR, NDMo, NGA, NWO/NCE, DSM, SGA rounds, DRM membership | mock (`agent.py`) | follow the block contract in §5.6 |
+| NDR, NDMo, NGA, NWO/NCE, DSM, SGA rounds, DRM membership | mock (`agent.py`) | follow the block contract in §5.6; the lock/DRM mock tells the CSR the swarm state |
 | Paxos role lock between SGAs | **toy** majority lease over HTTP | no safety guarantees; only there to move the roles |
 | Model Store, hosting part for small devices, Keycloak/identity, dashboard | not included | out of the broker layer's scope |
 
@@ -73,7 +86,7 @@ This demo shows, on real Orion-LD brokers:
 ## 2. Quick start
 
 Requirements: Docker with Compose v2, about 4 GB of free memory (5 GB with all five devices), and free host
-ports 8090, 10026, 11026–15027 and 11080–15080. No Python is needed on the host. On Apple Silicon the Orion-LD image (amd64 only) runs under
+ports 8090, 10026, 11026–15027, 11080–15080 and 11220–15220. No Python is needed on the host. On Apple Silicon the Orion-LD image (amd64 only) runs under
 emulation; it works, it is just slower to start.
 
 ```bash
@@ -177,16 +190,16 @@ The `ui` service runs `sim/cognets_sim/ui.py` (backend) and serves `ui/` (the pa
 agent and broker about once a second. Devices are switched off and on, cut off, restored, created and removed
 through the Docker Engine API (`sim/cognets_sim/devices.py`).
 
-**Adding a device** creates its four containers by copying the settings of an existing device and renaming them;
+**Adding a device** creates its five containers by copying the settings of an existing device and renaming them;
 then it is switched on and its NDR joins through the Leader. Devices outside the address book (dev6 and up) are
 reached by naming convention (`deviceTemplate` in `config/swarm.json`, i.e. the Docker DNS names), so the
 agents, the reconciler and `swarmctl` know them as soon as they join. dev4 and dev5 are also Compose services:
 they keep their named volume and host ports 14xxx/15xxx, and Compose recreates them if you start them from the
-command line. dev6–dev9 get host ports 16xxx–19xxx, dev10 and up none (the console and `swarmctl` talk to them
+command line. dev6–dev9 get host ports 16xxx–19xxx (NDS `1N026`, DDM `1N027`, agent `1N080`, CSR `1N220`), dev10 and up none (the console and `swarmctl` talk to them
 inside the Docker network). Devices beyond dev5 are Compose orphans: `down --remove-orphans` removes them. They
 keep their MongoDB data on tmpfs, so a dev6 that is switched off comes back with empty brokers, and the
 federation refills it (its own NDS from its agent, its DDM by backfill). **Remove** deletes the containers and
-the device's data, so a device added again under the same name starts empty. Each device costs about 150 MB of memory; `MAX_DEVICES` (default 10) caps how many exist at a time.
+the device's data, so a device added again under the same name starts empty. Each device costs about 170 MB of memory (its CSR about 25 MB of that); `MAX_DEVICES` (default 10) caps how many exist at a time.
 
 The Docker socket is mounted into the `ui` container, which therefore controls Docker on this machine. The port
 is published on 127.0.0.1 only; do not publish it further. The API also refuses requests that do not come from a
@@ -206,7 +219,8 @@ measures it, and checks that the federation holds. Every scenario:
 1. acts through Docker or the agents' lock API, like the buttons;
 2. measures how long the swarm takes to elect a Leader, evict or admit a device, and how long the federation
    takes to **settle**: every broker holds exactly the planned registrations and copy subscriptions, every copy
-   delivers (none in status `failed`), and every member agrees on era and Leader;
+   delivers (none in status `failed`), every member agrees on era, Leader and membership, and the Leader's CSR
+   reports that state as applied (`applied` in its status, which includes the backfill);
 3. checks that the records stay readable through the laptop broker;
 4. brings back what it cut off or switched off, and ends with the checks of `swarmctl verify`.
 
@@ -228,6 +242,14 @@ devices it touched.
 | `rolling-restart` | every member switched off and on, one at a time, the Leader last | each device back and settled 8–14 s after it is switched on; 23/23 checks with 7 devices |
 | `full` | member, Replica and Leader failure, forced election, hand-over, 2 added, Leader and Replica lost together, 2 removed | about 8 minutes; 8/8 scenarios passed on 9 November 2026 (8 to 10 devices) |
 
+**Run again on 2 December 2026, after the CSR became a component of its own** (3 devices, 5 during `full`):
+every scenario of the table passes: `full` 8/8 in about 2 minutes, and `leader-off`, `rolling-restart` (11/11
+checks with 3 devices) and `leader-leaves` on their own. The values of the table are from November. What differs
+now: the federation is reported as settled 1–3 s later after a cut (a member: 8–9 s, the Replica: 9–11 s), and 2
+added devices settle in 11–12 s. Two things changed that probably explain it: *settled* is stricter than it was
+(agreement on the membership, and the CSR's `applied`), and a device now starts a fifth container, whose health
+check its agent waits for. Takeover, eviction, hand-over and removal times are within the ranges of the table.
+
 The double failure shows the limit of the copy rule (§5.2) rather than a fault: device records have two current
 copies, on the Leader and Replica DDMs, so losing both at once loses the current records of those two devices
 until they come back. Whether anything is still readable depends on history: a DDM that was Leader or Replica in an
@@ -243,16 +265,19 @@ member.
 flowchart LR
   subgraph D1["Full device dev1 - Leader"]
     A1["agent (mocks)"]
+    C1["dev1-csr (active)"]
     N1[("dev1-nds")]
     M1[("dev1-ddm")]
   end
   subgraph D2["Full device dev2 - Replica"]
     A2["agent (mocks)"]
+    C2["dev2-csr (passive)"]
     N2[("dev2-nds")]
     M2[("dev2-ddm")]
   end
   subgraph D3["Full device dev3 - participant"]
     A3["agent (mocks)"]
+    C3["dev3-csr (passive)"]
     N3[("dev3-nds")]
     M3[("dev3-ddm")]
   end
@@ -271,7 +296,13 @@ flowchart LR
   L -. CSR laptop .-> M2
   L -. CSR laptop .-> M3
   A1 <-. "lock (HTTP, not NGSI-LD)" .-> A2
+  A1 -- "swarm state + lease" --> C1
+  A2 -- "swarm state" --> C2
+  A3 -- "swarm state" --> C3
 ```
+
+Every arrow between brokers is created and maintained by the CSR of the Leader's device (`dev1-csr` here), which
+calls the NGSI-LD API of every broker. The CSRs of the other devices are passive.
 
 Only some of the arrows are drawn: every NDS copies to both the Leader and the Replica DDM, and every DDM
 registers every other DDM. Two more devices, `dev4` and `dev5`, are defined under the `join` profile: start one
@@ -283,7 +314,8 @@ also add dev6 and up (§3.3).
 | `devN-mongo` | MongoDB 4.4 of device N (databases `nds` and `ddm`) | - |
 | `devN-nds` | Orion-LD, the device's own records (`-brokerId devN-nds`) | `1N026` |
 | `devN-ddm` | Orion-LD, the copies (`-brokerId devN-ddm`) | `1N027` |
-| `devN-agent` | mocks of the device's other blocks, and the Leader duties | `1N080` (`/state`) |
+| `devN-csr` | the Context Source Registry of device N (`csr/`): reconciles the federation while device N leads | `1N220` (`/csr/v1/status`) |
+| `devN-agent` | mocks of the device's other blocks, and the Leader duties; tells `devN-csr` the swarm state | `1N080` (`/state`) |
 | `laptop-broker` (+ `laptop-mongo`) | Terminal device: reads the swarm through federation only | `10026` |
 | `context` | nginx serving `context/cognets-v1.jsonld` at `http://context/cognets-v1.jsonld` | - |
 | `testpeer` | a blackhole (`:1026`, never answers) and a notification counter (`:8080`) for the findings | - |
@@ -388,19 +420,28 @@ A swarm copy (on the Leader's DDM):
 
 ### 5.5 Lifecycle: the reconciler
 
-`federation.reconcile(cfg, members, leader, replica)` runs on the Leader (as part of the DRM duty):
+The reconciler is the CSR component (`csr/cognets_csr/federation.py`). On every device, the block that holds the
+lock tells the CSR of that device the swarm state: era, Leader, Replica, the members with the addresses of their
+brokers, and for how long the device may still act as Leader (`PUT /csr/v1/swarm`, once a second in this demo).
+Only the CSR whose own device is the Leader, with a lease that has not run out, does anything; a Leader that was
+frozen finds its lease lapsed when it wakes up. Each pass of that CSR:
 
 1. **Plan.** Compute the desired registrations and copy subscriptions (§5.3) from membership and roles.
    Ids are deterministic (`…:csr:<from>:<to>`, `…:copy:<kind>:<from>:<to>`).
-2. **Apply.** On every broker (all devices in the address book plus the laptop), list the objects under the managed
-   prefixes, delete what is not in the plan and create what is missing. Brokers that do not answer are skipped
-   and fixed on a later pass. Brokers of evicted devices are emptied when they come back.
+2. **Apply.** On every broker of the swarm state (the members' NDS and DDM, plus the laptop), list the objects
+   under the managed prefixes, delete what is not in the plan and create what is missing. Brokers that do not
+   answer are skipped and fixed on a later pass. Brokers of devices that left or were evicted are emptied when
+   they come back: a CSR remembers the brokers it has seen leave the swarm state.
 3. **Backfill.** A new copy subscription only delivers future changes, so every new copy target is filled
    through the same `/ex/v1/notify` path:
    - swarm copy: everything the Leader's DDM holds;
    - device copy: first the other holders' copies (the only place where records of a lost device survive),
      then the source NDS (authoritative, so it is written last and wins).
-4. **When it runs.** On every role or membership change, and every `RECONCILE_PERIOD_S` (5 s) as anti-entropy.
+
+   A backfill that cannot be done at once, because the target does not answer or a read fails, stays owed and
+   is done by a later pass (`pendingBackfill` in the CSR's status).
+4. **When it runs.** On every change of the swarm state it is given, and every `CSR_RECONCILE_PERIOD_S` (5 s) as
+   anti-entropy.
 
 **Membership** comes from the life-signs copied into the Leader's DDM: each NDMo writes `DeviceKPI` every
 second, so a member is *stale* after 3 s without one and *left* (evicted) after 5 s. The safeguards:
@@ -424,7 +465,7 @@ crashes Orion-LD 1.12.0, and so can deleting a registration (finding F-N). So th
 2. **Deletes** it on a later pass, at least 7 s later, once every in-flight request has hit Orion-LD's 5 s limit.
 
 The retirement time is written into the object's `description` (`RETIRED <time> | …`), so the reconciler stays
-stateless and a new Leader can finish a retirement its predecessor started. If the object is needed again
+stateless and the CSR of a new Leader can finish a retirement its predecessor started. If the object is needed again
 before it is deleted (a device rejoining quickly), it is revived in place and its target backfilled.
 `swarmctl status` and `federation` show objects being retired separately from those in service.
 
@@ -458,7 +499,7 @@ terminal. To cut a device off by hand, use `scripts/device.sh cut|restore|stop|s
 
 | # | Step | What to look for (values from the test run) |
 |---|---|---|
-| 0 | Start from scratch | 18 containers, all brokers healthy |
+| 0 | Start from scratch | 21 containers, all brokers and CSRs healthy |
 | 1 | Before founding | every broker holds `0 / 0`; the laptop sees nothing |
 | 2 | `found --leader dev1 --replica dev2` | reconciler creates 20 objects and backfills 22 entities: **12 registrations, 8 copy subscriptions**; `verify` 11/11 |
 | 3 | `probe` | device copies 2–5 ms, swarm copies 5–11 ms, federated reads 3–10 ms |
@@ -506,7 +547,8 @@ bounds, not cross-site figures.
 | Planned hand-over | ~0.02 s |
 
 The time-related settings are environment variables (`KPI_PERIOD_S`, `ROUND_PERIOD_S`, `LEASE_TIMEOUT_S`,
-`STALE_AFTER_S`, `EVICT_AFTER_S`, `RECONCILE_PERIOD_S`); defaults are in `docker-compose.yml`.
+`STALE_AFTER_S`, `EVICT_AFTER_S`, and `RECONCILE_PERIOD_S`, which is passed to the CSRs as `CSR_RECONCILE_PERIOD_S`);
+defaults are in `docker-compose.yml`.
 
 ---
 
@@ -608,10 +650,11 @@ exercised here.
 | `probe` | end-to-end copy latency and federated read latency |
 | `verify` | the checks listed in §6; exit code 1 if any fails |
 | `findings` | the reproducers of §8 |
-| `reconcile` | ask the Leader to reconcile now |
+| `reconcile` | ask the Leader's CSR for a pass now |
 | `scenario list` / `scenario run NAME [--count N] [--device D]` | the scenarios of §3.4; they run in the `ui` container, which has the Docker socket |
 
-Agents also expose `GET /state` (for example `curl localhost:11080/state`).
+Agents also expose `GET /state` (for example `curl localhost:11080/state`), and every CSR its own status
+(`curl localhost:11220/csr/v1/status`): active or passive, lease, last pass, recent events.
 
 ---
 
@@ -619,9 +662,10 @@ Agents also expose `GET /state` (for example `curl localhost:11080/state`).
 
 **What to keep:**
 
-- `federation.py`: the desired-state plan, the reconcile and backfill rules, the managed id prefixes. It
-  depends only on the NGSI-LD API and belongs inside the block that holds the DRM duty / the DDM part on the
-  Leader. Its inputs are membership and roles, which the real DRM and SGA lock provide.
+- The CSR component (`csr/`), as it is: the desired-state plan, the reconcile and backfill rules, the managed id
+  prefixes, the Leader fencing. It is already a container of its own with an HTTP API, and nothing in it knows
+  about the mocks. Deploy one per Full device next to the brokers. Its input is the swarm state, which the real
+  DRM and SGA lock provide ([csr/README.md](csr/README.md), section 3).
 - The broker configuration (§9), the self-hosted, versioned `@context`, and the entity classes (§5.2),
   extended with the real entity types.
 - `swarmctl verify` as the integration test of the broker layer. It reads only brokers and `/state`, and the
@@ -632,13 +676,16 @@ Agents also expose `GET /state` (for example `curl localhost:11080/state`).
 | Mock | Real block |
 |---|---|
 | NDR's `/join` and `LockState` | the real registration flow and trust list |
-| the toy lock | the SGA's Paxos lease (which must also produce the membership and roles the reconciler needs) |
+| the toy lock | the SGA's Paxos lease (which must also give the CSR of its device the swarm state and the remaining lease: `agent.py`, `csr_tick`) |
 | the NDMo | real KPIs, still written to the own NDS every second (they are the life-sign) |
 
 **Open points to settle with the block owners:**
 
-1. **Which block runs the reconciler.** The DRM duty on the Leader, or the DDM part. It needs the membership
-   and roles as input.
+1. **Which block tells the CSR the swarm state.** The reconciler now runs in the CSR component. What is left to
+   settle is which real block makes the call on every device (the SGA lock, or the DRM duty), and that the
+   enrolment of a device carries the addresses of its brokers. The CSR's own open points, including the
+   `/csr/register` and `/csr/discover` endpoints of the architecture document, are in
+   [csr/README.md](csr/README.md), section 8.
 2. **FL entities.** FLRound and ModelUpdate: copies (asynchronous, as here) or a synchronous write-through, if the
    aggregator needs counted delivery.
 3. **Mesh registrations versus targeted ones.** Today the DDM registrations form a full mesh, n(n−1). The
@@ -663,7 +710,7 @@ Agents also expose `GET /state` (for example `curl localhost:11080/state`).
   (`docker pause`) stands in for a device cut off without warning; `docker stop` stands in for a clean loss.
 - **Not covered:** small devices and the hosting part, the Model Store, the Dashboard, the real FL services,
   the DDAG/DLT and MQTT aspects.
-- **Up to `MAX_DEVICES` devices** (10 by default, about 150 MB each). Beyond the five in the address book, devices
+- **Up to `MAX_DEVICES` devices** (10 by default, about 170 MB each). Beyond the five in the address book, devices
   are found by naming convention, not discovered: the real system would take broker addresses from the Device
   records, which already carry them.
 
@@ -681,7 +728,8 @@ Agents also expose `GET /state` (for example `curl localhost:11080/state`).
 | `Found orphan containers` warning from Compose | devices added from the console (dev6 and up); `--remove-orphans` removes them |
 | a broker's uptime in `status` is lower than the swarm's age | it crashed and Docker restarted it: `docker inspect <container> --format '{{.RestartCount}}'`, then look at its logs; see F-N |
 | `./swarmctl: … unbound variable` | old copy of the wrapper (fixed): it now works with the Bash 3.2 that ships with macOS |
-| code changes | the Python package is mounted: `docker compose restart dev1-agent …` (no rebuild needed) |
+| code changes | the Python packages are mounted into the mocks and tools: `docker compose restart dev1-agent …` (no rebuild needed). The CSRs run from their image: `docker compose up -d --build dev1-csr dev2-csr dev3-csr` |
+| the Leader's events say "CSR of this device does not take the swarm state" | `docker compose ps dev1-csr` and `docker compose logs dev1-csr`; the federation is not maintained while the Leader's CSR is down, and catches up when it is back |
 | the console says Docker is not reachable | the socket is not at `/var/run/docker.sock`: set `DOCKER_SOCKET` and `docker compose up -d ui` |
 | the console says its backend does not answer | `docker compose ps ui` and `docker compose logs ui` |
 | port 8090 is in use | `UI_PORT=8091 docker compose up -d ui` |
@@ -701,12 +749,22 @@ cognets-federation-demo/
 ├── scripts/
 │   ├── demo.sh             guided walkthrough (--auto: regression run)
 │   └── device.sh           cut | restore | stop | start a whole device
+├── csr/                    the Context Source Registry: a component of its own   <- broker layer, to keep
+│   ├── README.md           what it does, how to run it, its API, what a block has to do
+│   ├── Dockerfile, requirements.txt
+│   ├── cognets_csr/
+│   │   ├── service.py      HTTP API, Leader fencing (lease), reconcile loop
+│   │   ├── federation.py   swarm state, plan, reconcile, backfill, two-phase retirement
+│   │   ├── ngsild.py       minimal NGSI-LD client (with the F-A/F-J/F-K workarounds)
+│   │   └── settings.py     configuration: entity classes, periods
+│   ├── tests/              the reconciler against in-memory brokers, the service over HTTP (no Docker needed)
+│   └── examples/standalone/    two devices of brokers + CSR only, driven by curl (try.sh)
 └── sim/
     ├── Dockerfile, requirements.txt
     └── cognets_sim/
-        ├── federation.py   CSR registrations, copies, reconcile, backfill   <- broker layer, to keep
-        ├── config.py       address book, timing, entity classes             <- to keep (extend)
-        ├── ngsild.py       minimal NGSI-LD client (with the F-A/F-J/F-K workarounds)
+        ├── federation.py   glue to the CSR: the swarm state from the address book, the plan for the tools
+        ├── config.py       address book, timing
+        ├── ngsild.py       the CSR's NGSI-LD client, re-exported
         ├── agent.py        mocks of the other blocks + Leader duties
         ├── swarmctl.py     operator CLI and verify
         ├── ui.py           web console backend (snapshot, queries, jobs)

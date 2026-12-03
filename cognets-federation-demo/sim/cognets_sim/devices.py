@@ -1,12 +1,12 @@
 """Device control through the Docker Engine API: switch off/on, cut off/restore, create, remove.
 
 Used by the web console (ui.py) and by the scenario runner (scenarios.py). Both run in the `ui` container,
-where the Docker socket is mounted. A device is four containers of this compose project:
-devN-mongo, devN-nds, devN-ddm and devN-agent.
+where the Docker socket is mounted. A device is five containers of this compose project:
+devN-mongo, devN-nds, devN-ddm, devN-csr (the Context Source Registry) and devN-agent (the mock blocks).
 
 Any devN can be created, up to MAX_DEVICES devices at a time: its containers are copies of an existing
 device's, renamed. Devices listed in config/swarm.json (dev1-dev5) are also services of docker-compose.yml:
-they keep their named volume and host ports 1N026/1N027/1N080. Devices beyond those exist only as
+they keep their named volume and host ports 1N026/1N027/1N080/1N220. Devices beyond those exist only as
 containers: no host ports above dev9, MongoDB data on tmpfs (gone when the device stops), and
 `docker compose ... down --remove-orphans` removes them without leaving volumes behind.
 
@@ -29,7 +29,7 @@ from . import config as C
 log = logging.getLogger("devices")
 
 DOCKER_SOCKET = "/var/run/docker.sock"
-PARTS = ("mongo", "nds", "ddm", "agent")
+PARTS = ("mongo", "nds", "ddm", "csr", "agent")   # in start order; stopped, frozen and deleted in reverse
 MAX_DEVICES = int(os.environ.get("MAX_DEVICES", "10"))
 
 
@@ -103,11 +103,12 @@ class Docker:
             return s.replace(f"{src}-", f"{dst}-") if isinstance(s, str) else s
         sn, dn = C.device_number(src), C.device_number(dst)
         cfg, hc = info["Config"], info["HostConfig"]
-        env = [f"DEVICE_ID={dst}" if e.startswith("DEVICE_ID=") else sub(e) for e in cfg.get("Env") or []]
+        env = [f"{e.split('=', 1)[0]}={dst}" if e.split("=", 1)[0] in ("DEVICE_ID", "CSR_DEVICE_ID") else sub(e)
+               for e in cfg.get("Env") or []]
         labels = {k: sub(v) for k, v in (cfg.get("Labels") or {}).items()}
         labels["com.docker.compose.config-hash"] = "created-by-console"  # compose re-creates it on its next `up`
         ports = {}
-        if dn <= 9:  # host ports 1N026 / 1N027 / 1N080 as in docker-compose.yml
+        if dn <= 9:  # host ports 1N026 / 1N027 / 1N080 / 1N220 as in docker-compose.yml
             for port, binds in (hc.get("PortBindings") or {}).items():
                 mapped = []
                 for b in binds or []:
@@ -202,21 +203,21 @@ class DeviceControl:
 
     def cut(self, dev):
         self.require()
-        for p in ("agent", "nds", "ddm", "mongo"):
+        for p in reversed(PARTS):
             c = self.parts(dev)[p]
             if c and c["State"] == "running":
                 self.docker.post(c["Id"], "pause")
 
     def restore(self, dev):
         self.require()
-        for p in ("mongo", "nds", "ddm", "agent"):
+        for p in PARTS:
             c = self.parts(dev)[p]
             if c and c["State"] == "paused":
                 self.docker.post(c["Id"], "unpause")
 
     def off(self, dev):
         self.require()
-        for p in ("agent", "nds", "ddm", "mongo"):
+        for p in reversed(PARTS):
             c = self.parts(dev)[p]
             if not c:
                 continue
@@ -233,7 +234,7 @@ class DeviceControl:
             self.create(dev, parts)
             parts = self.parts(dev)
         for text, group in (("Starting MongoDB", ["mongo"]), ("Starting NDS and DDM", ["nds", "ddm"]),
-                            ("Starting the agent", ["agent"])):
+                            ("Starting the CSR", ["csr"]), ("Starting the agent", ["agent"])):
             step(text)
             for p in group:
                 c = parts[p]
@@ -279,7 +280,7 @@ class DeviceControl:
             if ans.get("ok"):
                 time.sleep(2)  # the reconciler retires the device's paths first; the map shows it happen
         step("Deleting containers")
-        for p in ("agent", "nds", "ddm", "mongo"):
+        for p in reversed(PARTS):
             c = parts[p]
             if c:
                 if c["State"] == "paused":
